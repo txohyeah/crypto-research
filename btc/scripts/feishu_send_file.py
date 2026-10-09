@@ -71,10 +71,14 @@ def get_tenant_token(app_id, app_secret):
 
 
 def upload_file(token, file_path, file_type='stream'):
-    """上传文件到飞书，返回 file_key"""
+    """上传文件/图片到飞书，返回 (key, file_type)
+
+    图片（png/jpg/gif）必须走 /im/v1/images 接口拿 image_key——/im/v1/files
+    接口不收 image 类型（报 234001 Invalid request param，2026-10-09 修）。
+    """
     url = "https://open.feishu.cn/open-apis/im/v1/files"
     path = Path(file_path)
-    
+
     # 根据扩展名确定 file_type
     ext = path.suffix.lower()
     type_map = {
@@ -82,8 +86,21 @@ def upload_file(token, file_path, file_type='stream'):
         '.mp4': 'mp4', '.mov': 'mp4',
     }
     file_type = type_map.get(ext, 'stream')
-    
+
     headers = {"Authorization": f"Bearer {token}"}
+    if file_type == 'image':
+        img_url = "https://open.feishu.cn/open-apis/im/v1/images"
+        with open(path, 'rb') as f:
+            files = {'image': (path.name, f)}
+            data = {'image_type': 'message'}
+            resp = requests.post(img_url, headers=headers, data=data, files=files, timeout=30)
+        result = resp.json()
+        if result.get('code') != 0:
+            raise Exception(f"上传失败: {result}")
+        key = result['data']['image_key']
+        print(f"✅ 上传成功: image_key={key[:24]}...")
+        return key, 'image'
+
     with open(path, 'rb') as f:
         files = {'file': (path.name, f)}
         data = {
@@ -91,11 +108,11 @@ def upload_file(token, file_path, file_type='stream'):
             'file_name': path.name,
         }
         resp = requests.post(url, headers=headers, data=data, files=files, timeout=30)
-    
+
     result = resp.json()
     if result.get('code') != 0:
         raise Exception(f"上传失败: {result}")
-    
+
     file_key = result['data']['file_key']
     print(f"✅ 上传成功: file_key={file_key[:24]}...")
     return file_key, file_type
