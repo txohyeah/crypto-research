@@ -23,6 +23,14 @@ class DatabaseConnectionError(StockResearchError):
     hint = "Check sqlite path/database or Binance network access"
 
 
+class NetworkError(StockResearchError):
+    """外部 HTTP 数据源（如 Binance API）网络失败——与本地 sqlite 连接失败区分开。"""
+
+    error_code = "NETWORK_ERROR"
+    exit_code = 2
+    hint = "Check network/proxy access or configure a reachable upstream base URL"
+
+
 class DataInsufficientError(StockResearchError):
     error_code = "DATA_INSUFFICIENT"
     exit_code = 3

@@ -14,7 +14,7 @@ import pandas as pd
 
 from tech_indicators.chart import build_chart_frame, parse_chart_indicators, render_chart_html
 from .config import Settings, load_settings
-from .exceptions import DataInsufficientError, DatabaseConnectionError, ReportWriteError, UserInputError
+from .exceptions import DataInsufficientError, DatabaseConnectionError, NetworkError, ReportWriteError, UserInputError
 from tech_indicators.indicators import compute_indicators
 from tech_indicators.models import StrategyEvaluation
 from .report import render_markdown_report
@@ -106,12 +106,12 @@ class BinanceSpotClient:
             with urlopen(request, timeout=self.timeout) as response:
                 payload = json.loads(response.read().decode("utf-8"))
         except Exception as exc:
-            raise DatabaseConnectionError(
+            raise NetworkError(
                 f"Binance kline request failed: {exc}",
                 hint="Check network access or configure a reachable Binance base URL",
             ) from exc
         if not isinstance(payload, list):
-            raise DatabaseConnectionError(f"Unexpected Binance kline response: {payload!r}")
+            raise NetworkError(f"Unexpected Binance kline response: {payload!r}")
         return [BinanceKline.from_payload(row) for row in payload if isinstance(row, list)]
 
 

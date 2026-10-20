@@ -23,13 +23,28 @@ log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*"; }
 
 sync_symbol() {
   local symbol="$1" timeframe="$2" bars="$3"
-  log "sync ${symbol} ${timeframe} (bars=${bars})"
-  PYTHONPATH=src "$PYTHON" -m crypto_research.cli crypto sync \
-    --symbol "$symbol" \
-    --timeframe "$timeframe" \
-    --lookback-bars "$bars" \
-    --database "$DATABASE" \
-    2>&1 | tail -1
+  local attempt=0
+  # 单币失败自动重试 1 次（2026-10-20：16:05 轮 Clash 上游瞬时 RST，SSL EOF 一秒抖动导致整轮失败）
+  while :; do
+    attempt=$((attempt+1))
+    if [[ $attempt -gt 1 ]]; then
+      log "retry ${symbol} ${timeframe} (attempt ${attempt}/2, sleep 5s)"
+      sleep 5
+    fi
+    log "sync ${symbol} ${timeframe} (bars=${bars})"
+    if PYTHONPATH=src "$PYTHON" -m crypto_research.cli crypto sync \
+      --symbol "$symbol" \
+      --timeframe "$timeframe" \
+      --lookback-bars "$bars" \
+      --database "$DATABASE" \
+      2>&1 | tail -1; then
+      return 0
+    fi
+    if [[ $attempt -ge 2 ]]; then
+      log "give up ${symbol} ${timeframe} after 2 attempts"
+      return 1
+    fi
+  done
 }
 
 for sym in $SYMBOLS; do
