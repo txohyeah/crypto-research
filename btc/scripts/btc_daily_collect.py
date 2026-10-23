@@ -569,6 +569,7 @@ def main():
     # 4. ETF（外部传入或提示需要 Agent）
     print("📡 [4/4] ETF 数据...")
     _etf_written_today = False   # True=etf 值属于 target_date 本身（旧模式），需随 metrics 写库
+    farside_fail = False         # True=Farside 抓取失败且未兜底成功（推送护栏用，2026-10-23）
     if args.etf_refresh_file:
         # 按真实交易日批量回刷（修复 2026-09-20 确诊的 off-by-one + 终值修正）。
         # Farside 每天早上发布的行是前一交易日的数据，且当天行后续会修正为终值；
@@ -632,12 +633,14 @@ def main():
         # ── 自动环节（2026-09-24）：jina → Farside BTC 表回填缺口+终值修正 ──
         metrics["etf_net_flow_m"] = None
         metrics["etf_total_aum_b"] = None
+        farside_fail = False
         try:
             _fill, _fix, _detail = sync_etf_from_farside(target_date)
         except Exception as _e:
             _fill, _fix, _detail = 0, 0, f"farside_fail: {_e}"
         if _fill == 0 and _fix == 0 and _detail.startswith("farside_fail"):
             # 抓取失败才回落旧的"人工 Tavily 补录"提示
+            farside_fail = True
             etf_hint = collect_etf_via_tavily(target_date)
             print(f"   ⏳ {_detail}")
             print(f"   ⏳ {etf_hint['message']}")
@@ -815,6 +818,10 @@ def main():
     if html_path and not args.no_feishu:
         if metrics.get("_etf_display_flow") is None:
             print(f"\n📱 跳过飞书推送: ETF 数据缺失（需先补采 --etf-flow/--etf-aum 再推送）")
+        elif farside_fail and not args.force_push:
+            # 2026-10-23 修复：Farside 失败时最新交易日 ETF 缺数，先推会发出表格缺数的版本
+            # （用户会拿着旧版来问为什么缺数）。跳过推送，由 Agent 兜底补录后 --force-push 重推。
+            print(f"\n📱 跳过飞书推送: Farside 抓取失败，最新交易日 ETF 数据待兜底补录（补录后加 --force-push 重推）")
         elif _already_pushed_today(target_date) and not args.force_push:
             print(f"\n📱 跳过飞书推送: {target_date} 已推送过（幂等跳过；如需重推加 --force-push）")
         else:
