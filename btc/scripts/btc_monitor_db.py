@@ -388,17 +388,22 @@ def _top_dim_leverage(recent: list) -> dict:
     oi_rows = cur.fetchall()
     conn.close()
 
+    oi_vals = [(r["date"], r["oi_btc"]) for r in oi_rows if r["oi_btc"] is not None]
     notes_missing = []
     if len(frs) < FUNDING_WARN_DAYS:
         notes_missing.append(f"funding 仅{len(frs)}天")
-    if len(oi_rows) < 10:
-        notes_missing.append("OI 历史不足")
-    if len(frs) < FUNDING_WARN_DAYS and len(oi_rows) < 10:
+    if len(oi_vals) < 10:
+        notes_missing.append("OI 缺失" if not oi_vals else "OI 历史不足")
+    if len(frs) < FUNDING_WARN_DAYS and len(oi_vals) < 10:
         return {"key": "T5_leverage", "name": "杠杆 funding+OI", "state": None,
                 "value": None, "note": "、".join(notes_missing)}
 
-    fr_avg = sum(frs) / len(frs) if frs else None
-    oi_vals = [(r["date"], r["oi_btc"]) for r in oi_rows if r["oi_btc"] is not None]
+    fr_avg = sum(frs) / len(frs) if len(frs) >= FUNDING_WARN_DAYS else None
+    if len(oi_vals) < 10:
+        return {"key": "T5_leverage", "name": "杠杆 funding+OI",
+                "state": "warn" if fr_avg >= FUNDING_WARN else "green",
+                "value": f"{fr_avg*100:.4f}%",
+                "note": f"funding 均值 {fr_avg*100:.4f}%；" + "、".join(notes_missing)}
     oi_now = oi_vals[0][1]
     oi_peak = max(v for _, v in oi_vals)
     oi_mean = sum(v for _, v in oi_vals) / len(oi_vals)

@@ -16,6 +16,9 @@ market 数据由 --market 参数传入的 JSON 文件提供 {"btc","eth","fng"}�
 import argparse
 import html
 import json
+import re
+import os
+from urllib.parse import urlsplit
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -66,6 +69,21 @@ def esc(s) -> str:
     return html.escape(str(s or ""))
 
 
+def parse_date(value):
+    if not isinstance(value, str) or not re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}', value):
+        raise ValueError('date 必须为 YYYY-MM-DD')
+    return datetime.strptime(value, '%Y-%m-%d').date()
+
+
+def safe_url(value):
+    if not isinstance(value, str) or not re.match(r'^https?://', value):
+        return False
+    try:
+        return bool(urlsplit(value).hostname) and not any(c.isspace() or ord(c) < 32 for c in value)
+    except ValueError:
+        return False
+
+
 def chip(label, val, fallback="数据缺失"):
     v = esc(val) if val else f'<span style="color:var(--mut)">{fallback}</span>'
     return f'<div class="chip"><b>{label}</b>{v}</div>'
@@ -90,7 +108,7 @@ def render(d: dict) -> str:
     if major:
         for i, it in enumerate(major, 1):
             t = (f"<a href='{esc(it['url'])}' target='_blank'>{esc(it['title'])}</a>"
-                 if it.get("url") else esc(it["title"]))
+                 if safe_url(it.get("url")) else esc(it["title"]))
             why = f"<div class='why'>为什么重要：{esc(it['why'])}</div>" if it.get("why") else ""
             parts.append(
                 f"<div class='card'><div><span class='no'>{i:02d}</span>"
@@ -135,8 +153,10 @@ def validate(d) -> list[str]:
     if not isinstance(d, dict):
         return ["digest 必须是 JSON object"]
     errs = []
-    if not isinstance(d.get("date"), str) or not d["date"].strip():
-        errs.append("缺少必填字符串字段 date (YYYY-MM-DD)")
+    try:
+        parse_date(d.get("date"))
+    except ValueError:
+        errs.append("date 必须为有效日期 YYYY-MM-DD")
     majors = d.get("major", [])
     opps = d.get("opps", [])
     if not isinstance(majors, list):
@@ -155,9 +175,13 @@ def validate(d) -> list[str]:
 
 
 def render_to_file(digest: dict, out_dir=None) -> Path:
+    day = parse_date(digest.get("date"))
     out_dir = Path(out_dir) if out_dir else Path(__file__).parent.parent / "out"
     out_dir.mkdir(parents=True, exist_ok=True)
-    path = out_dir / f"{digest.get('date', 'undated').replace('-', '')}区块链早报.html"
+    out_dir = out_dir.resolve()
+    path = (out_dir / f"{day:%Y%m%d}区块链早报.html").resolve()
+    if os.path.commonpath([str(out_dir), str(path)]) != str(out_dir):
+        raise ValueError("输出路径超出输出目录")
     path.write_text(render(digest), encoding="utf-8")
     return path
 

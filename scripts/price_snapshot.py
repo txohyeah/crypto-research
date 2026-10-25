@@ -21,6 +21,7 @@ import json
 import ssl
 import sqlite3
 import sys
+import urllib.parse
 import urllib.request
 
 try:
@@ -74,8 +75,12 @@ def fetch_binance(symbols):
     if not symbols:
         return out
     try:
-        url = ('https://api.binance.com/api/v3/ticker/24hr?symbols=' +
-               json.dumps([s + 'USDT' for s in symbols]))
+        url = ('https://api.binance.com/api/v3/ticker/24hr?' +
+               urllib.parse.urlencode({'symbols': json.dumps([s + 'USDT' for s in symbols])}))
+        parsed = urllib.parse.urlsplit(url)
+        if parsed.scheme != 'https' or not parsed.hostname or any(c.isspace() for c in url):
+            raise ValueError('Invalid Binance URL')
+        urllib.request.Request(url)  # 标准库解析检查，不发起请求
         for t in http_json(url) or []:
             sym = (t.get('symbol') or '').replace('USDT', '')
             last, pct = t.get('lastPrice'), t.get('priceChangePercent')

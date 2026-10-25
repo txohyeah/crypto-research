@@ -6,13 +6,15 @@
 
 Digest JSON 由 Evaluator（Phase A 为 hanli agent）按 render_digest 的
 schema 产出到临时文件。同日 state=delivered 直接退出——cron 重跑、
-手动重跑都不会重复推送；失败标记 failed 后可重试（幂等检查只拦 delivered）。
+手动重跑都不会重复推送；发送前记 pending，遗留 pending 须人工确认，禁止自动重发。
 
 用法：
     python3 scripts/deliver_digest.py --digest /tmp/web3_digest.json
     python3 scripts/deliver_digest.py --digest /tmp/web3_digest.json --dry-run
                                                        （跳过真实投递与 push_log）
 """
+import fcntl
+from pathlib import Path
 import argparse
 import json
 import os
@@ -21,7 +23,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from db import get_conn  # noqa: E402
+from db import get_conn, DB_PATH  # noqa: E402
 from market import snapshot  # noqa: E402
 from render_digest import render_to_file, validate  # noqa: E402
 from send_feishu_file import send_file  # noqa: E402
@@ -55,6 +57,14 @@ def mark(conn, run_date: str, state: str, stats=None, errors=None) -> None:
 
 
 def main() -> None:
+    lock_path = Path(DB_PATH).parent / 'deliver_digest.lock'
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        _main_locked()
+
+
+def _main_locked() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--digest", required=True, help="Evaluator 产出的 digest JSON 文件")
     ap.add_argument("--dry-run", action="store_true",
@@ -94,6 +104,11 @@ def main() -> None:
         print(f"[skip] {run_date} 已 delivered，幂等跳过（不重推）")
         return
 
+    if row and row["state"] == "pending":
+        print(f"[warn] {run_date} 遗留 pending：可能已发送，跳过发送；请人工确认投递与账本后处理状态", file=sys.stderr)
+        return
+
+    pending = False
     try:
         digest.setdefault("health", health_line(conn))
         digest.setdefault("market", snapshot())
@@ -105,6 +120,8 @@ def main() -> None:
             mark(conn, run_date, "rendered", stats={"note": "dry-run"})
             return
 
+        mark(conn, run_date, "pending", stats={"digest_date": digest_date})
+        pending = True
         send_file(str(html_path))
         print("[ok] feishu_file 投递成功")
         conn.execute(
@@ -116,7 +133,11 @@ def main() -> None:
                     "digest_date": digest_date})
         print(f"[done] {run_date} state=delivered，push_log 已记账")
     except Exception as ex:  # 失败落账：三周后翻 runs.errors 能查到原因
-        mark(conn, run_date, "failed", errors={"deliver": str(ex)[:300]})
+        conn.rollback()
+        if pending:
+            print(f"[warn] {run_date} 保留 pending，禁止自动重发；请人工确认：{ex}", file=sys.stderr)
+        else:
+            mark(conn, run_date, "failed", errors={"deliver": str(ex)[:300]})
         raise
 
 

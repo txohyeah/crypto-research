@@ -1,2 +1,9 @@
-﻿feedparser>=6.0
+feedparser>=6.0
 requests>=2.28
+pandas
+numpy
+Jinja2
+matplotlib
+json5
+# tech_indicators 是本地包，安装方式：
+# pip install -e /home/application/tech-indicators

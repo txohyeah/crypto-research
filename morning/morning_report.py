@@ -14,7 +14,7 @@
 
 时间线（币安日线 openTime=UTC 00:00=北京 08:00）：
   北京 D+1 日 08:05 任务运行 → 最新完整 K 线=标签 D（今晨 08:00 刚收）
-  信号在其上确认 → 8:05 提醒买入 → 体系 T1 建仓=标签 D+1 那根收盘=北京 D+2 08:00
+  引擎在 T1（或顺延 T2）建仓根收盘后返回信号，8:05 提醒采用已定格建仓价
 状态：morning_state.json（seen 信号指纹 + 持仓台账 + 卖出提醒进度）
 推送：.secrets/feishu_webhook_url 存在才推；有事件才推，静默日不扰
 用法：python morning_report.py [--dry-run]（dry-run 不写 state 不推送）
@@ -165,7 +165,7 @@ def b_cross_watch(data, closes, watch):
     """收盘价上穿 MA60 三段式观察铃：第1天预警 → 连续站住第2/3天确认 → 收盘跌回作废。
     判据与 bt_price_cross 回测同口径（收盘 vs 当日 MA60，rolling 含当日，i>=60 均线成型）。
     无冷却：每次上穿都提醒（用户 2026-09-29 拍板——通知不是建仓，第一次未必买）。
-    watch: {sym: {'start': day, 'days': n}}。返回提醒文案列表。"""
+    watch: {sym: {'start': day, 'days': n, 'last_day': day}}。返回提醒文案列表。"""
     alerts = []
     for s in B_POOL:
         dates, cs = data[s], closes[s]
@@ -180,6 +180,12 @@ def b_cross_watch(data, closes, watch):
         day = dates[i]
         w = watch.get(s)
         if w:
+            # 兼容旧状态：旧计数对应的最后日线默认为 start + days - 1。
+            previous_day = w.get('last_day') or (
+                dt.date.fromisoformat(w['start']) + dt.timedelta(days=w['days'] - 1)).isoformat()
+            if day <= previous_day:
+                continue
+            w['last_day'] = day
             if above_now:
                 w['days'] += 1
                 if w['days'] == 2:
@@ -197,7 +203,7 @@ def b_cross_watch(data, closes, watch):
         else:
             if not (above_now and not above_prev):
                 continue
-            watch[s] = {'start': day, 'days': 1}
+            watch[s] = {'start': day, 'days': 1, 'last_day': day}
             alerts.append(f"🟡 上穿MA60·第1天预警｜{s}：今晨收盘 {px:.4g} 上穿 MA60"
                           f"（{mav:.4g}，距 +{dist:.1f}%，MA60斜率 {s60:+.2f}%/根）。"
                           f"⚠️ 回测警示：当天追入是最差执行档（CRV 6年净值0.38x/胜率18%），"
@@ -239,21 +245,16 @@ def main():
                 notes.append(f"已登记历史遗留持仓：{SYSCN[u['sys']]}·{u['sym']}（信号日 {u['sig_day']}）")
             continue
         non_eod = [(t, tp) for t, tp in u['events'] if tp != 'eod']
-        # --- 新买入信号（今晨 08:00 收盘确认） ---
-        if is_new and u['sig_day'] == last_day[u['sym']]:
+        # 提醒发出时刻 = T1（或顺延 T2）收盘价定格时刻（北京时间 08:00），按当时收盘价建仓即回测口径
+        # 最新根尚无建仓结果；这里只提醒最近三天内引擎已能回放、且未提醒的信号。
+        if (is_new and not first_run
+                and _dminus(last_day[u['sym']], 3) <= u['sig_day'] < last_day[u['sym']]):
             buys.append(u)
             seen.add(key)
             if key not in pos:
                 pos[key] = {'sys': u['sys'], 'sym': u['sym'], 'sig_day': u['sig_day'],
                             'buy_day': u['buy_day'], 'open': True, 'sells_alerted': 0}
-        elif is_new and not first_run and u['sig_day'] == _dminus(last_day[u['sym']], 1):
-            # cron 补跑：昨日信号漏提醒，但 T1 建仓窗（今日收盘=明早 08:00）未过
-            buys.append(u)
-            seen.add(key)
-            if key not in pos:
-                pos[key] = {'sys': u['sys'], 'sym': u['sym'], 'sig_day': u['sig_day'],
-                            'buy_day': u['buy_day'], 'open': True, 'sells_alerted': 0}
-            notes.append('⚠️ 上条为昨日信号补提醒（昨日任务未跑）')
+
         # --- 持仓卖出事件提醒（金叉：逐事件；超跌：stop 单事件） ---
         if key in pos and pos[key].get('open', True):
             alerted = pos[key]['sells_alerted']
@@ -305,7 +306,7 @@ def main():
     manual_open = [f"{s}(手工{m['pct']})" for s, m in manual.items()]
     lines = [f'📈 Crypto 晨报 {now}', '━━━━━━━━━━━━━━']
     if buys:
-        lines.append('🔔 买入信号（今晨 08:00 收盘确认）')
+        lines.append('🔔 买入信号（已定格建仓价）')
         for u in buys:
             extra = ''
             if u['sys'] in ('gc_v2', 'gc_v3'):
@@ -313,8 +314,14 @@ def main():
                 ma20 = c.rolling(20).mean().iloc[u['sig_i']]
                 ma60 = c.rolling(60).mean().iloc[u['sig_i']]
                 extra = f'（MA20 {ma20:.4g} / MA60 {ma60:.4g}）'
-            lines.append(f"• {SYSCN[u['sys']]}｜{u['sym']}：信号日 {u['sig_day']}，"
-                         f"体系 T1 建仓=下一根日线收盘（明早 08:00）{extra}")
+            entry = 'T2' if u['buy_i'] - u['sig_i'] == 2 else 'T1'
+            expired = u['sig_day'] < _dminus(last_day[u['sym']], 2)
+            timing = ('建仓窗已过，仅补记' if expired else
+                      '今晨 08:00 定格收盘价' if u['buy_day'] == last_day[u['sym']] else
+                      f"建仓日 {u['buy_day']} 对应的已定格收盘价")
+            price = closes[u['sym']][u['buy_i']]
+            lines.append(f"• {SYSCN[u['sys']]}｜{u['sym']}：（信号日 {u['sig_day']}，"
+                         f"{entry} 建仓价 = {price:.4g}；{timing}）{extra}")
     if b_alerts:
         lines.append('')
         lines.append('🔎 上穿MA60观察铃（只提醒·不建仓，N 由你定）')
@@ -343,13 +350,13 @@ def main():
     today = dt.datetime.now().strftime('%Y-%m-%d')
     need_push = fresh_cnt > 0 or state.get('last_push') != today
     if need_push:
+        if not push_feishu('\n'.join(lines)):
+            raise RuntimeError('飞书推送失败，state 未写入，下轮重试')
         state['last_push'] = today
     state['seen'] = sorted(seen)
     state['positions'] = pos
     state['b_watch'] = b_watch
     json.dump(state, open(STATE_F, 'w'), ensure_ascii=False, indent=1)
-    if need_push:
-        push_feishu('\n'.join(lines))
 
 
 def push_feishu(text):
@@ -359,6 +366,7 @@ def push_feishu(text):
         msg = {'msg_type': 'text', 'content': {'text': text}}
         req = urllib.request.Request(url, data=json.dumps(msg).encode(),
                                      headers={'Content-Type': 'application/json'})
+        ok = False
         try:
             with urllib.request.urlopen(req, timeout=15) as r:
                 resp = json.loads(r.read())
@@ -366,7 +374,7 @@ def push_feishu(text):
             print(f'[push] 飞书(webhook) {"成功" if ok else resp}')
         except Exception as e:
             print(f'[push] 飞书推送失败: {e}')
-        return
+        return ok
     if os.path.exists(LARK_ENV) and os.path.exists(LARK_CHAT_F):
         env = {}
         for line in open(LARK_ENV):
@@ -375,6 +383,7 @@ def push_feishu(text):
                 k, v = line.split('=', 1)
                 env[k] = v
         chat_id = open(LARK_CHAT_F).read().strip()
+        ok = False
         try:
             req = urllib.request.Request(
                 'https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal',
@@ -385,7 +394,7 @@ def push_feishu(text):
                 tok = json.loads(r.read())
             if tok.get('code') != 0:
                 print(f'[push] lark token 失败 {tok.get("code")} {tok.get("msg")}')
-                return
+                return False
             msg = {'receive_id': chat_id, 'msg_type': 'text',
                    'content': json.dumps({'text': text})}
             req2 = urllib.request.Request(
@@ -400,7 +409,7 @@ def push_feishu(text):
             print(f'[push] 飞书(应用→chat) {detail}')
         except Exception as e:
             print(f'[push] 飞书推送失败: {e}')
-        return
+        return ok
     if os.path.exists(LARK_ENV) and os.path.exists(LARK_OPEN_ID_F):
         env = {}
         for line in open(LARK_ENV):
@@ -409,6 +418,7 @@ def push_feishu(text):
                 k, v = line.split('=', 1)
                 env[k] = v
         open_id = open(LARK_OPEN_ID_F).read().strip()
+        ok = False
         try:
             req = urllib.request.Request(
                 'https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal',
@@ -419,7 +429,7 @@ def push_feishu(text):
                 tok = json.loads(r.read())
             if tok.get('code') != 0:
                 print(f'[push] lark token 失败 {tok.get("code")} {tok.get("msg")}')
-                return
+                return False
             msg = {'receive_id': open_id, 'msg_type': 'text',
                    'content': json.dumps({'text': text})}
             req2 = urllib.request.Request(
@@ -434,8 +444,11 @@ def push_feishu(text):
             print(f'[push] 飞书(应用→单聊) {detail}')
         except Exception as e:
             print(f'[push] 飞书推送失败: {e}')
-        return
+        return ok
     print('[push] 未配置推送通道（webhook / feishu_target_chat / feishu_target_open_id），仅输出未推送')
+
+    # 未配置通道 = 无推送语义，视为成功；返回 False 会导致 main() 永远 raise、state 永不落盘
+    return True
 
 
 if __name__ == '__main__':
