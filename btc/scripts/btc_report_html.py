@@ -12,7 +12,9 @@ from datetime import datetime
 from jinja2 import Environment, FileSystemLoader
 
 sys.path.insert(0, str(Path(__file__).parent))
-from btc_monitor_db import get_recent_metrics, check_checklist, check_top_checklist
+from btc_monitor_db import (
+    get_recent_metrics, check_checklist, check_top_checklist, resolve_bottom_action,
+)
 
 TEMPLATE_DIR = Path(__file__).parent.parent / "templates"
 OUTPUT_DIR = Path(__file__).parent.parent / "reports"
@@ -50,15 +52,6 @@ def _mvrv_display(checklist: dict) -> str:
     return f"{v:.4f} ({as_of[5:].replace('-', '/')})" if as_of else f"{v:.4f}"
 
 
-def _second_test_display(checklist: dict) -> str:
-    """二次探底信号值展示：动态前低 + 来源 + 锚定日期"""
-    d = checklist.get('details', {}).get('5_second_test', {})
-    if not d.get('support_level'):
-        return '-'
-    src = {'manual': '人工', 'auto': '自动'}.get(d.get('support_source'), d.get('support_source', '?'))
-    return f"前低 ${d['support_level']:,.0f} ({src}·锚定{d.get('support_anchor', '-')})"
-
-
 def build_template_data(target_date, chart_paths: dict) -> dict:
     """构建模板渲染所需的全部数据"""
     checklist = check_checklist()
@@ -71,7 +64,7 @@ def build_template_data(target_date, chart_paths: dict) -> dict:
         ('2_fear_greed', '恐惧贪婪 <15',        lambda: str(latest.get('fear_greed_value') or '-'), '<15'),
         ('3_etf_inflow', 'ETF 流入 ≥14/20 天',   lambda: f'{checklist["details"].get("3_etf_inflow", {}).get("inflow_days", 0)}/20', '≥14/20'),
         ('4_spot_perp',  '现货需求 30天累计+7日均值',   lambda: f'累计 {checklist["details"].get("4_spot_perp", {}).get("cumulative_30d", 0):.4f} / 7日均值 {checklist["details"].get("4_spot_perp", {}).get("avg_7d", 0):.6f}', '>0 且 >0'),
-        ('5_second_test','二次探底不破低',         lambda: _second_test_display(checklist), '回踩不破前低'),
+        ('5_second_test','二次探底不破低',         lambda: '-', '回踩守低并确认'),
         ('6_time_window','时间窗口 Q4',           lambda: '2026-08', '2026-Q4'),
     ]
 
@@ -79,12 +72,14 @@ def build_template_data(target_date, chart_paths: dict) -> dict:
     for key, name, value_fn, target in signal_map:
         d = checklist.get('details', {}).get(key, {})
         ok = d.get('status', False)
+        icon = d.get('signal', '⏳') if key == '5_second_test' else ('✅' if ok else '❌')
         signals.append({
-            'icon': '✅' if ok else '❌',
+            'icon': icon,
             'name': name,
             'value': value_fn(),
             'target': target,
-            'color': '#27ae60' if ok else '#e74c3c',
+            'value_lines': d.get('display_lines') if key == '5_second_test' else None,
+            'color': {'✅': '#27ae60', '❌': '#e74c3c', '⚠️': '#b9770e'}.get(icon, '#566573'),
         })
 
     # ---- 图表列表 ----
@@ -120,8 +115,6 @@ def build_template_data(target_date, chart_paths: dict) -> dict:
 
     # ---- 筑底清单颜色 ----
     signals_met = checklist['signals_met']
-    signal_color = '#27ae60' if signals_met >= 3 else '#e67e22' if signals_met >= 2 else '#e74c3c'
-    signal_text = '可分批建仓' if signals_met >= 3 else '密切关注' if signals_met >= 2 else '观望'
 
     # ---- 见顶清单 v2（六维三态）----
     try:
@@ -144,15 +137,16 @@ def build_template_data(target_date, chart_paths: dict) -> dict:
         top_cycle = top['cycle']
     except Exception as _e:
         top_dims, top_level_text, top_color, top_cycle = [], f'计算异常: {_e}', '#999', None
+        top = {"level": "unknown", "action": "计算异常"}
 
-    # ---- 韩立提醒 ----
-    hint = ''
-    if len(recent) >= 2 and latest.get('price_usd') and recent[-1].get('price_usd'):
-        pct = round((latest['price_usd'] / recent[-1]['price_usd'] - 1) * 100, 1)
-        hint = f"7天涨{pct}%，"
-    mvrv_str = f'{latest["mvrv"]:.2f}' if latest.get('mvrv') else '-'
-    fg_str = latest.get('fear_greed_value', '-')
-    hint += f"MVRV {mvrv_str} + 恐惧贪婪 {fg_str}，短期过热。不建议追高，回调至 $70K-72K 可考虑分批。"
+    bottom_policy = resolve_bottom_action(checklist, top)
+    signal_color = bottom_policy['color']
+    signal_text = bottom_policy['action']
+
+    # ---- 韩立提醒：只复述最终风控门禁，不再保留固定价位的过时建议 ----
+    price = latest.get('price_usd')
+    price_text = f"${price:,.0f}" if price is not None else "待补充"
+    hint = f"当前价 {price_text}；{bottom_policy['action']}"
 
     return {
         'target_date': target_date,

@@ -4,7 +4,7 @@
 import sqlite3
 import os
 import json
-from datetime import datetime, date, timedelta
+from datetime import datetime, date, timedelta, timezone
 from pathlib import Path
 
 DB_DIR = Path(__file__).parent.parent / "data"
@@ -605,6 +605,16 @@ def update_auto_support() -> dict:
                       WHERE source='auto' AND active=1
                       ORDER BY anchor_date DESC LIMIT 1""")
     cur = cursor.fetchone()
+    if cur and cursor.execute(
+        """SELECT 1 FROM daily_metrics WHERE date > ? AND date < ?
+           AND price_usd > 0 AND price_usd < ? LIMIT 1""",
+        (cur["anchor_date"], datetime.now(timezone.utc).date().isoformat(), cur["level_value"]),
+    ).fetchone():
+        conn.close()
+        return {
+            "level": cur["level_value"], "anchor_date": cur["anchor_date"],
+            "retained_failed": True,
+        }
 
     if new_level and cur and cur["anchor_date"] == detected["anchor_date"] \
             and abs(cur["level_value"] - new_level) < 1e-6:
@@ -647,6 +657,49 @@ def get_active_support() -> dict | None:
         row = cursor.fetchone()
     conn.close()
     return dict(row) if row else None
+
+
+def resolve_bottom_action(checklist: dict, top: dict = None) -> dict:
+    """统一筑底操作建议：数量达标只是观察条件，硬信号不过不放行。
+
+    防的是 2026-11-26 事故：4/6 与二次探底 ❌、见顶 confirm 并存，
+    旧逻辑仍输出“可开始分批建仓”。二次探底是路径依赖信号，
+    本轮一旦失败，后续反弹不能追溯改判为通过。
+    """
+    details = checklist.get("details") or {}
+    second = details.get("5_second_test") or {}
+    signals_met = int(checklist.get("signals_met") or 0)
+    top = top or {}
+    top_level = top.get("level")
+
+    second_passed = second.get("status") is True and second.get("signal") == "✅"
+    blockers = []
+    if second.get("old_round_status") == "failed" and not second_passed:
+        if second.get("signal") == "❌":
+            blockers.append("旧轮已失败，新轮候选也已跌破")
+        else:
+            blockers.append("旧轮已失败，新轮尚未确认")
+    elif second.get("signal") == "❌":
+        blockers.append("本轮二次探底失败")
+    elif not second_passed:
+        blockers.append("二次探底尚未确认")
+
+    if top_level in ("confirm", "region"):
+        blockers.append(f"见顶风险未解除（{top.get('action', '风险告警')}）")
+    elif top_level not in (None, "normal"):
+        blockers.append("见顶数据不足")
+
+    if blockers:
+        prefix = "🔴 信号冲突，以风控优先" if len(blockers) > 1 else "🔴 风控优先"
+        return {
+            "action": f"{prefix}：{'；'.join(blockers)}；停止建仓/加仓",
+            "color": "#c0392b",
+        }
+    if signals_met >= 3:
+        return {"action": "🟢 可开始分批建仓", "color": "#27ae60"}
+    if signals_met >= 2:
+        return {"action": "🟡 密切关注", "color": "#e67e22"}
+    return {"action": "⚪ 观望", "color": "#95a5a6"}
 
 
 def check_checklist() -> dict:
@@ -737,133 +790,176 @@ def check_checklist() -> dict:
     return {"signals_met": signals_met, "details": details}
 
 
-def _check_second_test(recent: list) -> dict:
-    """
-    二次探底不破低（事件触发型）
+RETEST_OBSERVE_PCT = 0.10
+RETEST_STRICT_PCT = 0.05
+RETEST_MIN_DRAWDOWN = 0.03
+RETEST_MIN_DOWN_CLOSES = 2
 
-    逻辑：
-    1. 识别上涨腿：从近期低点到反弹高点
-    2. 识别回踩腿：从反弹高点到价格进入前低上方 10% 观察区
-    3. 硬条件：回踩最低价不破前低（key_levels 表动态获取）
-    4. 软条件：缩量判定
-       - 回踩腿日均现货量 < 上涨腿日均现货量 × 80%
-       - 回踩期间无单日现货量 > 20日均量 × 150% 的放量下跌日
-    5. 信号分级：
-       - 价格不破 + 缩量达标 → ✅ 强信号
-       - 价格不破 + 缩量未达标但未恐慌 → ⚠️ 中性
-       - 价格不破 + 放量恐慌 → ❌ 降级
-       - 价格破位 → ❌ 失败
-    """
-    support_row = get_active_support()
-    if support_row is None:
-        detected = detect_swing_low_support()
-        return {
-            "status": False,
-            "signal": "⏳",
-            "reason": f"无有效前低：{detected.get('reason', 'key_levels 为空')}",
-            "target": "待形成",
-        }
 
-    SUPPORT = support_row["level_value"]
-    OBSERVE_ZONE = SUPPORT * 1.10  # 观察区：前低上方 10%
-    VOLUME_RATIO_THRESHOLD = 0.80  # 缩量判定：回踩 < 上涨 × 80%
-    PANIC_VOLUME_RATIO = 1.50      # 恐慌放量：> 20日均量 × 150%
-    WARNING_ZONE = SUPPORT * 1.15  # 提示区：前低上方 15%（不算通过）
-
-    support_meta = {
-        "support_level": SUPPORT,
-        "support_source": support_row["source"],      # 'manual' | 'auto'
-        "support_anchor": support_row["anchor_date"],
-        "target": f">= ${SUPPORT:,.0f}",
+def evaluate_second_test(prices, volumes, support_row, today=None) -> dict:
+    """以完整日收盘按顺序重放筑底；当天价格只用于展示。"""
+    today = today or datetime.now(timezone.utc).date().isoformat()
+    if isinstance(today, date):
+        today = today.isoformat()
+    prices = sorted((d, p) for d, p in prices if p and d <= today)
+    closed = [(d, p) for d, p in prices if d < today]
+    current_price = prices[-1][1] if prices else None
+    support_row = support_row or {}
+    level = support_row.get("level_value")
+    anchor = support_row.get("anchor_date")
+    source = support_row.get("source")
+    source_label = {"auto": "自动", "manual": "人工"}.get(source, source or "未知来源")
+    result = {
+        "support_level": level, "support_source": source, "support_anchor": anchor,
+        "old_round_status": "unavailable", "old_round_failed_date": None,
+        "old_round_failed_price": None, "current_price": current_price,
+        "target": f">= ${level:,.0f}" if level else "待形成",
+        "candidate_low": None, "candidate_date": None, "candidate_right_days": 0,
+        "candidate_rebound_pct": 0.0, "candidate_confirm_price": None,
+        "rebound_high": None, "rebound_high_date": None, "observe_zone": None,
+        "strict_zone": None, "pullback_low": None, "pullback_low_date": None,
+        "retest_status": "candidate", "signal": "⏳", "status": False,
+        "reason": "等待有效支撑和完整日收盘",
     }
 
-    # 按日期正序排列
-    data = sorted(recent, key=lambda x: x["date"])
-
-    # 提取价格和现货量
-    prices = [(m["date"], m["price_usd"]) for m in data if m.get("price_usd")]
-    volumes = [(m["date"], m.get("spot_volume")) for m in data if m.get("spot_volume")]
-
-    if len(prices) < 10:
-        return {"status": False, "signal": "❌", "reason": "价格数据不足"}
-
-    # --- 识别上涨腿和回踩腿 ---
-    # 找近期低点（作为上涨腿起点）
-    min_price = min(prices, key=lambda x: x[1])
-    min_idx = prices.index(min_price)
-    min_date, min_val = min_price
-
-    # 找低点之后的高点（作为上涨腿终点 / 回踩腿起点）
-    prices_after_min = prices[min_idx:]
-    max_price = max(prices_after_min, key=lambda x: x[1])
-    max_idx = prices.index(max_price)
-    max_date, max_val = max_price
-
-    # 当前价格
-    current_date, current_price = prices[-1]
-
-    # --- 检查回踩是否已进入观察区 ---
-    in_observe_zone = current_price <= OBSERVE_ZONE
-    in_warning_zone = current_price <= WARNING_ZONE
-
-    if not in_observe_zone and not in_warning_zone:
-        # 价格还没跌到观察区，回踩未发生
-        return {
-            "status": False,
-            "signal": "⏳",
-            "reason": f"回踩未发生（当前 ${current_price:,.0f}，需跌至 ${OBSERVE_ZONE:,.0f} 以内）",
-            "current_price": current_price,
-            "observe_zone": OBSERVE_ZONE,
-            "rally_high": max_val,
-            "rally_low": min_val,
-            **support_meta,
-        }
-
-    # --- 回踩已进入观察区，进行判定 ---
-    # 回踩腿：从高点到当前
-    pullback_prices = [p for d, p in prices if d >= max_date]
-    pullback_low = min(pullback_prices)
-
-    # 硬条件：不破低
-    price_held = pullback_low >= SUPPORT
-
-    # --- 缩量判定 ---
-    volume_result = _check_volume_condition(data, max_date, min_date, VOLUME_RATIO_THRESHOLD, PANIC_VOLUME_RATIO)
-
-    # --- 信号分级 ---
-    if not price_held:
-        signal = "❌"
-        reason = f"破位（最低 ${pullback_low:,.0f} < ${SUPPORT:,.0f}）"
-        status = False
-    elif volume_result.get("data_missing"):
-        # 数据缺失：诚实降级为"待验证"，绝不冒充中性/达标（P2 修复）
-        signal = "⏳"
-        reason = f"价格守住 ${SUPPORT:,.0f}，但缩量待验证（{volume_result.get('panic_detail') or '现货量数据缺失'}）"
-        status = False
-    elif volume_result["panic_detected"]:
-        signal = "⚠️"
-        reason = f"放量恐慌（即使守住也降级）: {volume_result['panic_detail']}"
-        status = False  # 降级观察
-    elif volume_result["volume_ok"]:
-        signal = "✅"
-        reason = f"强信号：缩量回踩不破低"
-        status = True
+    if level and anchor and anchor < today:
+        structure = [(d, p) for d, p in closed if d > anchor]
+        failed = next(((d, p) for d, p in structure if p < level), None)
+        result["old_round_status"] = "failed" if failed else "holding"
+        if failed:
+            failed_date, failed_price = failed
+            result.update(old_round_failed_date=failed_date, old_round_failed_price=failed_price)
+            structure = [(d, p) for d, p in structure if d > failed_date]
+            old_line = f"旧轮结构支撑：❌ ${level:,.0f}（{source_label}·锚定 {anchor}）；{failed_date} 收盘 ${failed_price:,.2f} 首次跌破"
+        else:
+            structure.insert(0, (anchor, level))
+            old_line = f"旧轮结构支撑：${level:,.0f}（{source_label}·锚定 {anchor}）；尚未收盘跌破"
+        if structure:
+            _replay_retest(result, structure, volumes)
     else:
-        signal = "⚠️"
-        reason = f"中性：未破低但缩量不达标（等待缩量确认）"
-        status = False  # 中性，等待确认
+        old_line = "旧轮结构支撑：暂无有效锚点"
 
-    return {
-        "status": status,
-        "signal": signal,
-        "reason": reason,
-        "current_price": current_price,
-        "pullback_low": pullback_low,
-        "rally_high": max_val,
-        "rally_low": min_val,
-        "volume": volume_result,
-        **support_meta,
-    }
+    label = "新轮最新低点观察位"
+    if result["old_round_status"] == "holding":
+        new_line = f"{label}：旧轮仍在跟踪；{result['signal']} {result['reason']}"
+    elif result["candidate_low"] is None:
+        new_line = f"{label}：⏳ 等待失败日之后的完整日收盘"
+    else:
+        new_line = (
+            f"{label}：{result['signal']} ${result['candidate_low']:,.2f}"
+            f"（{result['candidate_date']}）；{result['reason']}"
+        )
+    result["display_lines"] = [old_line, new_line]
+    return result
+
+
+def _replay_retest(result, prices, volumes):
+    """冻结确认后的锚和独立回踩腿，破位后从破位收盘重新计时。"""
+    state = "candidate"
+    low_date, low = prices[0]
+    high_date, high = low_date, low
+    right_days = down_closes = 0
+    previous = low
+    pullback = None
+    signal = "⏳"
+    reason = "候选低点待确认（右侧 0 日，反弹 +0.00%）"
+
+    for day, price in prices[1:]:
+        if state == "failed" or (state == "candidate" and price < low):
+            low_date, low = (
+                (day, price) if state == "candidate" or price < pullback[1] else pullback
+            )
+            high_date, high = low_date, low
+            right_days = down_closes = 0
+            previous = low
+            pullback = None
+            state = "candidate"
+            signal = "⏳"
+            reason = "候选低点待确认（右侧 0 日，反弹 +0.00%）"
+            if day == low_date:
+                continue
+
+        if state == "candidate":
+            right_days += 1
+            if price > high:
+                high_date, high = day, price
+            rebound = high / low - 1
+            reason = f"候选低点待确认（右侧 {right_days} 日，反弹 +{rebound:.2%}）"
+            if right_days >= SWING_K and high >= low * (1 + REBOUND_PCT):
+                state = "confirmed_wait_pullback"
+                reason = f"候选已确认，等待回踩至 ${low * (1 + RETEST_OBSERVE_PCT):,.2f} 以下"
+        elif price < low:
+            pullback = (day, price)
+            state, signal = "failed", "❌"
+            reason = f"收盘 ${price:,.2f} 跌破候选低点，本轮失效"
+        elif state == "confirmed_wait_pullback":
+            if price >= high:
+                high_date, high = day, price
+                down_closes = 0
+            else:
+                down_closes = down_closes + 1 if price < previous else 0
+                meaningful = (
+                    price <= high * (1 - RETEST_MIN_DRAWDOWN)
+                    or down_closes >= RETEST_MIN_DOWN_CLOSES
+                )
+                if price <= low * (1 + RETEST_OBSERVE_PCT) and meaningful:
+                    pullback = (day, price)
+                    state = "higher_low" if price > low else "waiting_retest"
+                    reason = ("更高低点" if price > low else "等低测试") + "，等待日收盘站上反弹高点"
+        elif state in ("higher_low", "waiting_retest"):
+            if price < pullback[1]:
+                pullback = (day, price)
+                state = "higher_low" if price > low else "waiting_retest"
+                reason = ("更高低点" if price > low else "等低测试") + "，等待日收盘站上反弹高点"
+            if price > high:
+                volume_data = [
+                    {"date": d, "spot_volume": v} for d, v in sorted(volumes) if d < day
+                ]
+                volume = _check_volume_condition(volume_data, high_date, low_date, 0.80, 1.50)
+                shape = "更高低点" if state == "higher_low" else "等低测试"
+                if volume["data_missing"]:
+                    state, signal = "volume_pending", "⏳"
+                    reason = f"{shape}后已站上反弹高点，缩量待验证"
+                elif volume["volume_ok"] and not volume["panic_detected"]:
+                    state, signal = "passed", "✅"
+                    reason = f"{shape}后已站上反弹高点，缩量达标"
+                else:
+                    state, signal = "volume_warning", "⚠️"
+                    reason = f"{shape}后已站上反弹高点，量能未达标"
+        previous = price
+
+    result.update(
+        candidate_low=low, candidate_date=low_date, candidate_right_days=right_days,
+        candidate_rebound_pct=high / low - 1,
+        candidate_confirm_price=low * (1 + REBOUND_PCT),
+        rebound_high=high, rebound_high_date=high_date,
+        observe_zone=low * (1 + RETEST_OBSERVE_PCT),
+        strict_zone=low * (1 + RETEST_STRICT_PCT),
+        pullback_low=pullback[1] if pullback else None,
+        pullback_low_date=pullback[0] if pullback else None,
+        retest_status=state, signal=signal, status=signal == "✅", reason=reason,
+    )
+
+
+def _check_second_test(recent: list) -> dict:
+    support = get_active_support()
+    if support:
+        # 从锚定日开始回放，防止首次破位滑出清单的 200 条窗口。
+        conn = get_conn()
+        try:
+            rows = conn.execute(
+                "SELECT date, price_usd, spot_volume FROM daily_metrics WHERE date >= ?",
+                (support["anchor_date"],),
+            ).fetchall()
+        finally:
+            conn.close()
+        prices = [(row["date"], row["price_usd"]) for row in rows]
+        volumes = {row["date"]: row["spot_volume"] for row in recent}
+        volumes.update((row["date"], row["spot_volume"]) for row in rows)
+    else:
+        prices = [(row["date"], row["price_usd"]) for row in recent]
+        volumes = {}
+    return evaluate_second_test(prices, list(volumes.items()), support)
 
 
 def _check_volume_condition(data: list, pullback_start_date: str, rally_start_date: str,
@@ -894,8 +990,6 @@ def _check_volume_condition(data: list, pullback_start_date: str, rally_start_da
         result["data_missing"] = True
         return result
 
-    result["data_missing"] = False
-
     # 计算 20 日均量（全序列含周末）
     vol_values = [v for _, v in volumes]
     ma20_avg = sum(vol_values[-20:]) / 20
@@ -910,6 +1004,10 @@ def _check_volume_condition(data: list, pullback_start_date: str, rally_start_da
     pullback_vols = [v for d, v in volumes if d >= pullback_start_date]
     pullback_avg = sum(pullback_vols) / len(pullback_vols) if pullback_vols else 0
     result["pullback_avg_volume"] = pullback_avg
+    if not rally_vols or not any(d > pullback_start_date for d, _ in volumes):
+        result["panic_detail"] = "上涨腿或高点后的回踩腿缺少现货量"
+        return result
+    result["data_missing"] = False
 
     # 缩量判定：回踩 < 上涨 × 80%
     if rally_avg > 0:
@@ -929,8 +1027,8 @@ def _check_volume_condition(data: list, pullback_start_date: str, rally_start_da
     return result
 
 
-def update_checklist_status():
-    """更新筑底清单状态表"""
+def update_checklist_status(top: dict = None):
+    """更新筑底清单状态表；传入见顶状态时一并执行风控门禁。"""
     result = check_checklist()
     today = date.today().isoformat()
 
@@ -938,9 +1036,7 @@ def update_checklist_status():
     cursor = conn.cursor()
 
     details = result["details"]
-    action = "观望"
-    if result["signals_met"] >= 3:
-        action = "可开始分批建仓"
+    action = resolve_bottom_action(result, top)["action"]
 
     # 提取二次探底状态字符串
     second_test = details.get("5_second_test", {})

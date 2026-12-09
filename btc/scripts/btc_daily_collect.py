@@ -28,7 +28,8 @@ sys.path.insert(0, str(Path(__file__).parent))
 from btc_monitor_db import (
     init_db, upsert_daily_metrics, log_collect, get_conn,
     check_checklist, update_checklist_status, get_recent_metrics,
-    update_auto_support, check_top_checklist, update_top_checklist_status
+    update_auto_support, check_top_checklist, update_top_checklist_status,
+    resolve_bottom_action
 )
 from btc_collector import collect_fear_greed, collect_binance, collect_binance_spot_klines, collect_mvrv_bitcoindata, collect_mvrv_coinmetrics, collect_all_top_indicators
 
@@ -270,22 +271,12 @@ def generate_daily_report(target_date: str, metrics: dict, checklist: dict) -> s
             value = f"累计 {d.get('cumulative_30d', 0):.4f} / 7日均值 {d.get('avg_7d', 0):.6f}"
             target = '>0 且 >0'
         elif key == '5_second_test':
-            # 与 HTML 报告同口径：前低 + 来源 + 锚定日期（原通用取键只会得到 '-'）
-            if d.get('support_level'):
-                _src = {'manual': '人工', 'auto': '自动'}.get(
-                    d.get('support_source'), d.get('support_source', '?'))
-                value = f"前低 ${d['support_level']:,.0f} ({_src}·锚定{d.get('support_anchor', '-')})"
-            target = '回踩不破前低'
+            status = d.get('signal', '⏳')
+            value = '<br>'.join(d.get('display_lines') or ['-'])
+            target = '回踩守低并确认'
         
         report += f"| {key.split('_')[0]} | {name} | {value} | {target} | {status} |\n"
     
-    # 操作建议
-    action = "观望"
-    if checklist['signals_met'] >= 3:
-        action = "🟢 可开始分批建仓"
-    elif checklist['signals_met'] >= 2:
-        action = "🟡 密切关注"
-
     # ---- 见顶清单 v2 区块 ----
     top_section = ""
     try:
@@ -317,8 +308,11 @@ def generate_daily_report(target_date: str, metrics: dict, checklist: dict) -> s
     except Exception as e:
         top_section = f"\n---\n\n## 🔺 见顶清单 v2\n\n⚠️ 计算异常: {e}\n"
 
+    bottom_action = resolve_bottom_action(
+        checklist, top or {"level": "unknown", "action": "计算异常"}
+    )["action"]
     report += f"""
-**操作建议**: {action}
+**操作建议**: {bottom_action}
 {top_section}
 ---
 
@@ -346,7 +340,7 @@ def generate_daily_report(target_date: str, metrics: dict, checklist: dict) -> s
 - 数据源: Binance 现货日K (价格/现货量), bitcoin-data.com (MVRV, T+1), alternative.me (恐惧贪婪), Binance (资金费率/未平仓), CoinMarketCap (ETF)
 - Binance 数据通过 Clash 代理获取
 - ETF 数据需通过 Tavily 搜索补充
-- 筑底清单满足 3/6 以上时触发建仓提醒
+- 筑底清单满足 3/6 仅进入观察；二次探底通过且见顶无告警时才触发建仓提醒
 
 ---
 
@@ -690,18 +684,12 @@ def main():
     # 重算自动前低（二次探底信号用，manual 设置优先不受影响）
     print("\n📍 更新关键位（swing-low 前低）...")
     sup = update_auto_support()
-    if sup.get("level"):
+    if sup.get("retained_failed"):
+        print(f"   保留旧轮结构支撑 ${sup['level']:,.0f}，新轮按完整日收盘跟踪")
+    elif sup.get("level"):
         print(f"   ✅ 前低 ${sup['level']:,.0f}（锚定 {sup['anchor_date']}，此后反弹 {sup['rebound_pct']*100:.1f}%，窗口 {sup['window_days']} 天）")
     else:
         print(f"   ⚠️ 未识别前低: {sup.get('reason')}")
-
-    # 更新筑底清单
-    print("\n🎯 检查筑底清单...")
-    checklist = update_checklist_status()
-    print(f"   满足信号数: {checklist['signals_met']}/6")
-
-    if checklist['signals_met'] >= 3:
-        print("   🟢 ⚠️ 信号触发：可开始分批建仓！")
 
     # 见顶清单 v2（六维三态；当前周期已过顶，系统静默备勤但每日照常体检）
     print("\n🔺 检查见顶清单 v2...")
@@ -717,7 +705,14 @@ def main():
         print(f"   🕐 周期钟: {top['cycle']['phase']}")
     except Exception as e:
         print(f"   ❌ 异常: {e}")
-        top = None
+        top = {"level": "unknown", "action": "计算异常"}
+
+    # 更新筑底清单：已取得见顶状态，DB action 与报告使用同一门禁
+    print("\n🎯 检查筑底清单...")
+    checklist = update_checklist_status(top)
+    print(f"   满足信号数: {checklist['signals_met']}/6")
+    bottom_action = resolve_bottom_action(checklist, top)["action"]
+    print(f"   🧭 筑底操作建议: {bottom_action}")
     
     # 生成 ETF 图表
     chart_path = None

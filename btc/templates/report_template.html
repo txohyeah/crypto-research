@@ -83,7 +83,7 @@
                 <tr>
                     <td style="padding:8px 12px;border-bottom:1px solid #eee;">{{ s.icon }}</td>
                     <td style="padding:8px 12px;border-bottom:1px solid #eee;">{{ s.name }}</td>
-                    <td style="padding:8px 12px;border-bottom:1px solid #eee;color:{{ s.color }};font-weight:bold;">{{ s.value }}</td>
+                    <td style="padding:8px 12px;border-bottom:1px solid #eee;color:{{ s.color }};font-weight:bold;">{% if s.value_lines %}{% for line in s.value_lines %}{% if not loop.first %}<br>{% endif %}{{ line | e }}{% endfor %}{% else %}{{ s.value }}{% endif %}</td>
                     <td style="padding:8px 12px;border-bottom:1px solid #eee;color:#999;">{{ s.target }}</td>
                 </tr>
                 {% endfor %}
