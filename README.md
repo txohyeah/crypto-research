@@ -50,7 +50,7 @@ cd news && python3 scripts/collect.py
 | crypto 1d 同步 | 每天 08:03（系统 crontab） | `scripts/crypto_sync.sh 1d` |
 | 实时价快照 | 每 10 分钟（系统 crontab） | `scripts/price_snapshot.py` → `crypto.db price_spot`（三源兜底 CoinGecko→Binance→OKX，每行记实际供给源，保留 365 天） |
 | Web3 早报 | 每天 08:00（QwenPaw cron） | `news/`（cd 后执行流水线） |
-| crypto MA20 回踩多空信号 | 每天 08:07（QwenPaw cron） | `morning/ma20_pullback_or1_report.py` |
+| crypto MA20 回踩多空信号 | 每天 08:07（系统 crontab，脚本直跑） | `morning/ma20_pullback_or1_report.py`（有信号自推飞书，无信号静默） |
 | BTC 采集+报告 | 每天 08:10（QwenPaw cron） | `btc/scripts/btc_daily_collect.py --report` |
 
 ## 迁移与兼容说明

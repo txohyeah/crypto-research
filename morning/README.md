@@ -58,7 +58,7 @@ cd /home/application/crypto-research/morning && ../venv/bin/python morning_repor
 
 ## 独立晨报 · MA20 回踩·或（1日）
 
-计划每天 08:07（Asia/Shanghai）由 QwenPaw 在 08:03 日线同步后运行。脚本只读仓库 `data/crypto.db`，取 Binance 现货 BTC、ETH、BNB、SOL、AR、DOGE 对 USDT 的最近 5000 根已收盘日线。每币至少需要 61 根，末根开盘日期必须是 UTC 昨日。任一币不合格时整份报告退出 1，不推送、不写状态。
+计划每天 08:07（Asia/Shanghai）由系统 crontab 直跑脚本（先由 08:03 系统 crontab 同步日线；不经过 LLM）。脚本只读仓库 `data/crypto.db`，取 Binance 现货 BTC、ETH、BNB、SOL、AR、DOGE 对 USDT 的最近 5000 根已收盘日线。每币至少需要 61 根，末根开盘日期必须是 UTC 昨日。任一币不合格时整份报告退出 1，不推送、不写状态。
 
 信号由 `tech_indicators.ma20_pullback_or1` 计算，从第 61 根开始按多空方向独立回放。
 
