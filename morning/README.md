@@ -56,6 +56,31 @@ cd /home/application/crypto-research/morning && ../venv/bin/python morning_repor
 依赖：pandas/numpy（库根 venv）；Binance 行情走 data-api.binance.vision 镜像（api.binance.com 不通）。
 `data/` 整目录不入库；`fetch_klines_1d_ext.py`、`fetch_uni_crv.py`（research/）可重建缓存。
 
+## 独立晨报 · MA20 回踩·或（1日）
+
+计划每天 08:07（Asia/Shanghai）由 QwenPaw 在 08:03 日线同步后运行。脚本只读仓库 `data/crypto.db`，取 Binance 现货 BTC、ETH、BNB、SOL、AR、DOGE 对 USDT 的最近 5000 根已收盘日线。每币至少需要 61 根，末根开盘日期必须是 UTC 昨日。任一币不合格时整份报告退出 1，不推送、不写状态。
+
+信号由 `tech_indicators.ma20_pullback_or1` 计算，从第 61 根开始按多空方向独立回放。
+
+| 方向 | 空仓入场 | 持仓离场（任一满足） |
+|------|----------|----------------------|
+| 做多 | MA20 > MA60 且低点距 MA20 的绝对偏差小于 3% | 收盘 < MA60 或 MA20 较前日下降 |
+| 做空 | MA20 < MA60 且高点距 MA20 的绝对偏差小于 3% | 收盘 > MA60 或 MA20 较前日上升 |
+
+信号日收盘确认后即发出入场提醒，信号仓记录信号日期，不记成本和收益。信号日次日收盘建仓，再下一根起检查离场（建仓日不检查离场），持仓忽略新信号。平仓当根忽略入场信号，下一根才可再次入场。仅最新一根产生的未推送事件合并为一条飞书消息，末尾列出更新后的全部信号仓。无新信号时只打印一行摘要。
+
+`morning/data/ma20_pullback_or1_state.json` 独立于原晨报台账，仅保存推送去重记录，例如 `{"version":1,"sent":{"long:BTCUSDT":"2026-12-15"}}`。同方向、同币种、同日跳过，推送成功后原子更新。沿用原晨报的机器人、应用群聊、应用单聊优先级。推送失败或缺少通道时退出 1，保留原记录。
+
+在仓库根目录运行，可用 `--database` 和 `--state-file` 指定路径。
+
+```bash
+# 预览（仍按已有记录去重，不推送、不写状态）
+./venv/bin/python morning/ma20_pullback_or1_report.py --dry-run
+
+# 正式运行
+./venv/bin/python morning/ma20_pullback_or1_report.py
+```
+
 ## 历史教训（勿重蹈）
 
 1. **扩池即衰减**：定稿参数贴原 5 币调出，铺到 10 币立刻衰减（胜率 59%→37%）

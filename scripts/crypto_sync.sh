@@ -15,7 +15,7 @@ export no_proxy=localhost,127.0.0.1
 # venv python 默认 CA 为空，指向含 Clash 证书的系统 bundle
 export SSL_CERT_FILE=/etc/pki/tls/cert.pem
 
-SYMBOLS="BTCUSDT ETHUSDT BNBUSDT SOLUSDT"
+SYMBOLS="BTCUSDT ETHUSDT BNBUSDT SOLUSDT ARUSDT DOGEUSDT"
 MODE="${1:-all}"
 DATABASE="${CRYPTO_DB:-data/crypto.db}"
 
@@ -47,13 +47,18 @@ sync_symbol() {
   done
 }
 
+failures=0
 for sym in $SYMBOLS; do
   if [[ "$MODE" == "4h" || "$MODE" == "all" ]]; then
-    sync_symbol "$sym" "4h" 600
+    sync_symbol "$sym" "4h" 600 || failures=$((failures + 1))
   fi
   if [[ "$MODE" == "1d" || "$MODE" == "all" ]]; then
-    sync_symbol "$sym" "1d" 180
+    sync_symbol "$sym" "1d" 180 || failures=$((failures + 1))
   fi
 done
 
+if (( failures > 0 )); then
+  log "done (${MODE}), failures=${failures}"
+  exit 1
+fi
 log "done (${MODE})"

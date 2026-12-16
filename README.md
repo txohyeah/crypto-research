@@ -42,12 +42,15 @@ cd news && python3 scripts/collect.py
 
 ## 定时任务
 
+`scripts/crypto_sync.sh` 的 4h 和 1d 默认同步六币（BTC/ETH/SOL/BNB/AR/DOGE）的 Binance 现货 USDT 交易对。单项两次尝试仍失败时继续同步其余项，最后记录失败数量并返回非零。
+
 | 任务 | 调度 | 位置 |
 |------|------|------|
 | crypto 4h 同步 | 每天 00/04/08/12/16/20 点 +5 分（系统 crontab） | `scripts/crypto_sync.sh 4h` |
-| crypto 1d 同步 | 每天 08:05（系统 crontab） | `scripts/crypto_sync.sh 1d` |
+| crypto 1d 同步 | 每天 08:03（系统 crontab） | `scripts/crypto_sync.sh 1d` |
 | 实时价快照 | 每 10 分钟（系统 crontab） | `scripts/price_snapshot.py` → `crypto.db price_spot`（三源兜底 CoinGecko→Binance→OKX，每行记实际供给源，保留 365 天） |
 | Web3 早报 | 每天 08:00（QwenPaw cron） | `news/`（cd 后执行流水线） |
+| crypto MA20 回踩多空信号 | 每天 08:07（QwenPaw cron） | `morning/ma20_pullback_or1_report.py` |
 | BTC 采集+报告 | 每天 08:10（QwenPaw cron） | `btc/scripts/btc_daily_collect.py --report` |
 
 ## 迁移与兼容说明
