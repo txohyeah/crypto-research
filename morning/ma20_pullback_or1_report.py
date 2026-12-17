@@ -8,15 +8,18 @@ import sqlite3
 import sys
 import tempfile
 import urllib.request
-from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from tech_indicators.ma20_pullback import _moving_averages
-from tech_indicators.ma20_pullback_or1 import (
+from tech_indicators import (
+    SignalState,
+    ma20_pullback_moving_averages,
+    ma20_pullback_or1_distance_series,
     ma20_pullback_or1_exit_reason_series,
+    ma20_pullback_or1_exit_trigger_series,
     ma20_pullback_or1_signal_series,
+    replay_signal_state,
 )
 
 HERE = Path(__file__).resolve().parent
@@ -63,50 +66,34 @@ def load_data(repo, expected):
     return data
 
 
-@dataclass(frozen=True)
-class Signal:
-    # 仓位用入场信号日期表示，None 为空仓。
-    state_before: str | None
-    state_after: str | None
-    event: str | None
+# 仓位用入场信号日期表示，None 为空仓；状态机口径由 tech_indicators 统一定义。
+Signal = SignalState
 
 
 def evaluate(frame, side):
-    signals = ma20_pullback_or1_signal_series(frame, side).tolist()
-    reasons = ma20_pullback_or1_exit_reason_series(frame, side).tolist()
-    dates = frame['open_time_utc']
-    entry_i = entry_date = None
-    # 回放至最新根，仅返回最后一次状态转换。信号次日收盘建仓。
-    before = event = None
-    for i in range(60, len(frame)):
-        before, event = entry_date, None
-        if entry_i is None:
-            if signals[i]:
-                entry_i = i
-                entry_date = dates.iloc[i][:10]
-                event = 'entry'
-        elif i >= entry_i + 2 and reasons[i] is not None:
-            entry_i = entry_date = None
-            event = 'exit'
-    return Signal(before, entry_date, event)
+    signals = ma20_pullback_or1_signal_series(frame, side)
+    reasons = ma20_pullback_or1_exit_reason_series(frame, side)
+    dates = frame['open_time_utc'].astype(str).str.slice(0, 10)
+    return replay_signal_state(dates, signals, reasons)
 
 
 def describe(frame, side, event):
-    ma20, ma60 = _moving_averages(frame['close'])
+    ma20, ma60 = ma20_pullback_moving_averages(frame['close'])
     today, prev, slow = ma20.iloc[-1], ma20.iloc[-2], ma60.iloc[-1]
     close = frame['close'].iloc[-1]
     metrics = f'收盘 {close:.8g}，MA20 {today:.8g}，MA60 {slow:.8g}'
     long = side == 'long'
     if event == 'entry':
-        field, label = ('low', '低点') if long else ('high', '高点')
-        distance = abs(frame[field].iloc[-1] - today) / today
+        label = '低点' if long else '高点'
+        distance = float(ma20_pullback_or1_distance_series(frame, side).iloc[-1])
         return f'{metrics}，{label}距 MA20 {distance:.2%}'
 
-    # 指标只返回 ma60_or_slope，以下仅展开已触发离场的文案。
+    # 离场分支由指标给出，报告仅把命中分支展开为文案。
+    hit = ma20_pullback_or1_exit_trigger_series(frame, side).iloc[-1]
     triggers = []
-    if (close < slow if long else close > slow):
+    if bool(hit['ma60']):
         triggers.append('收盘<MA60' if long else '收盘>MA60')
-    if (today < prev if long else today > prev):
+    if bool(hit['slope']):
         triggers.append('MA20下行' if long else 'MA20上行')
     return f'{metrics}，前日 MA20 {prev:.8g}，触发 {"、".join(triggers)}'
 
