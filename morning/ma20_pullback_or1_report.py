@@ -115,7 +115,15 @@ def build_report(data, now, day, sent):
                 updates[key] = day
 
     if not updates:
-        return f'{day} 今日无新信号', updates
+        coins = '、'.join(symbol.removesuffix('USDT') for symbol in data)
+        lines = [f'MA20 回踩·或（1日）｜{now:%Y-%m-%d %H:%M} Asia/Shanghai',
+                 f'最新已收盘日线（UTC） {day}',
+                 '',
+                 f'今日无新信号（已扫描 {len(data)} 币：{coins}）',
+                 '',
+                 '当前信号仓',
+                 *(holdings or ['无持仓'])]
+        return '\n'.join(lines), updates
     lines = [f'MA20 回踩·或（1日）｜{now:%Y-%m-%d %H:%M} Asia/Shanghai',
              f'最新已收盘日线（UTC） {day}']
     for key, rows in groups.items():
@@ -205,17 +213,19 @@ def main(argv=None, now=None):
 
     message, updates = build_report(data, now, day, state['sent'])
     print(message, flush=True)
-    if not updates or args.dry_run:
+    if args.dry_run:
         return 0
+    # 无新信号也每日推送，作为任务存活心跳（2026-12-18 用户要求）。
     if not push_feishu(message):
         print('[push] 飞书推送失败或未配置通道', file=sys.stderr)
         return 1
     print('[push] 飞书推送成功')
-    try:
-        save_state(path, state['sent'] | updates)
-    except OSError:
-        print('推送记录写入失败', file=sys.stderr)
-        return 1
+    if updates:
+        try:
+            save_state(path, state['sent'] | updates)
+        except OSError:
+            print('推送记录写入失败', file=sys.stderr)
+            return 1
     return 0
 
 
