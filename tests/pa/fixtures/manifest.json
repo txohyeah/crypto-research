@@ -1,0 +1,35 @@
+{
+  "source": "pa-crypto 5633c1867b97655854eb0ed2bc254ce118555d2c",
+  "columns": "open_time,open,high,low,close,close_time",
+  "format": "No header, LF including last row. SHA-256 over file bytes. Inclusive UTC milliseconds.",
+  "samples": {
+    "btc": {
+      "source": "data/BTCUSDT_4h.csv (HEAD) = output/flags_btc.html (ignored, DATA.bars)",
+      "rows": 540,
+      "open_time": 1785888000000,
+      "close_time": 1793663999999,
+      "sha256": "84ed7d54ab98a8f7c344b6f802d1c03f3393922b7edd3b4e644132eb720d1eba"
+    },
+    "ar": {
+      "source": "data/ARUSDT_4h.csv (HEAD) = output/flags_ar.html (ignored, DATA.bars)",
+      "rows": 540,
+      "open_time": 1786003200000,
+      "close_time": 1793779199999,
+      "sha256": "7f825a44816d0a8e6ce43030c421e2c824f5cfd8499a70c6c2f61a32aa5cf70a"
+    },
+    "sol": {
+      "source": "data/SOLUSDT_4h.csv (untracked)",
+      "rows": 540,
+      "open_time": 1789905600000,
+      "close_time": 1797681599999,
+      "sha256": "a6774286b3899443e30662e309f0d018a38895f90715f9eafbc7ef5c5b66026c"
+    },
+    "btc_review": {
+      "source": "output/diagnosis/data/BTCUSDT_4h.csv (HEAD)",
+      "rows": 6570,
+      "open_time": 1699185600000,
+      "close_time": 1793793599999,
+      "sha256": "8243c216c0876e8a27eada85670fc9773c43b0278bad5f8b90bcbfb6129fefb0"
+    }
+  }
+}

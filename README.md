@@ -1,10 +1,11 @@
 # crypto-research
 
-加密资产研究合并库 —— 三个子系统的统一仓库：
+本仓库包含四个加密资产研究子系统。
 
 | 子系统 | 目录 | 职责 |
 |--------|------|------|
 | **crypto 技术分析**（原 stock-research crypto 三件） | `src/crypto_research/` | Binance spot K 线同步、技术指标评级（golden bull）、图表、信号快照、回测、纸交易；统一 CLI |
+| [**PA 价格行为研究**](docs/pa/README.md) | `src/crypto_research/pa/` | 五币 4h 扫描、离线图表、诊断、回测与实验 |
 | **BTC 链上监控**（原 btc_analysis / crypto_trading） | `btc/` | BTC 每日采集（恐惧贪婪/ETF/MVRV/永续资金费率/未平仓量）、筑底/见顶清单、HTML 报告 + 飞书推送 |
 | **Web3 新闻早报**（原 crypto-news） | `news/` | 每日早报流水线：RSS 采集 → digest 提取 → 渲染 HTML → 飞书投递 |
 
@@ -22,6 +23,10 @@ PYTHONPATH=src ./venv/bin/python -m crypto_research.cli crypto signal-sync --sym
 PYTHONPATH=src ./venv/bin/python -m crypto_research.cli crypto backtest --symbol BTCUSDT --timeframe 4h
 PYTHONPATH=src ./venv/bin/python -m crypto_research.cli crypto paper-trade --symbol BTCUSDT --timeframe 4h
 
+# PA 价格行为研究（查看扫描参数，使用本地缓存生成单币图）
+PYTHONPATH=src ./venv/bin/python -m crypto_research.pa.live_scan --help
+PYTHONPATH=src ./venv/bin/python -m crypto_research.pa.run --symbol BTCUSDT --days 90 --offline
+
 # BTC 链上监控（完整采集 + 报告推送飞书）
 python3 btc/scripts/btc_daily_collect.py --report
 
@@ -29,7 +34,7 @@ python3 btc/scripts/btc_daily_collect.py --report
 cd news && python3 scripts/collect.py
 ```
 
-全部 crypto 命令输出单行 JSON（`{"ok":true,...}` / `{"ok":false,"error_code":...}`）。
+`crypto_research.cli crypto` 命令输出单行 JSON（`{"ok":true,...}` / `{"ok":false,"error_code":...}`）。
 
 ## 数据与存储
 
