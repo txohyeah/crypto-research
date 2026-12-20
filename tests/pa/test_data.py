@@ -16,7 +16,7 @@ def test_fixed_windows():
     for name, spec in manifest["samples"].items():
         raw = (FIXTURES / f"{name}.csv").read_bytes()
         assert hashlib.sha256(raw).hexdigest() == spec["sha256"]
-        bars = cache_bars(name)
+        bars = cache_bars(name, tf=spec.get("timeframe", "4h"))
         assert len(bars) == spec["rows"]
         assert bars[0]["open_time"] == spec["open_time"]
         assert bars[-1]["close_time"] == spec["close_time"]

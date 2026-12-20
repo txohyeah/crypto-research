@@ -8,7 +8,16 @@ import pytest
 
 from crypto_research.pa import live_scan
 from .helpers import cache_bars
-from crypto_research.pa.live_scan import MACRO_HEADER, line_signal, line_status, macro_block, macro_line
+from crypto_research.pa.live_scan import (
+    MACRO_HEADER,
+    STRUCTURE_HEADER,
+    collect_structure_events,
+    line_signal,
+    line_status,
+    macro_block,
+    macro_line,
+    structure_line,
+)
 
 
 def test_signal():
@@ -55,6 +64,39 @@ def test_status():
     assert text == '【无买点】BTC 空头·顺势推进｜73.1｜最近买点 12 根前'
 
 
+def test_collect_structure_events_and_lines():
+    last = 1797767999999
+    old = 1797681599999
+    flags = [
+        {'index': 537, 'type': 'L', 'label': 'LL', 'close': 1.74,
+         'pivot_at': old, 'available_at': old},
+        {'index': 538, 'type': 'H', 'label': 'HH', 'close': 2.18,
+         'pivot_at': 1797753599999, 'available_at': last},
+    ]
+    macro_points = [
+        {'index': 510, 'type': 'L', 'label': 'LL', 'close': 1.75, 'lag': 12,
+         'pivot_at': 1797753599999, 'available_at': old},
+        {'index': 511, 'type': 'H', 'label': None, 'close': 2.30, 'lag': 8,
+         'pivot_at': 1797753599999, 'available_at': last},
+    ]
+    micro, macro = collect_structure_events(flags, macro_points, last)
+    assert micro == [{'type': 'H', 'label': 'HH', 'close': 2.18,
+                      'pivot_at': 1797753599999, 'available_at': last}]
+    assert macro == [{'type': 'H', 'label': None, 'close': 2.30, 'lag': 8,
+                      'pivot_at': 1797753599999, 'available_at': last}]
+    row = {'coin': 'AR'}
+    assert structure_line(row, '微观', micro[0]) == (
+        '【结构提醒】AR 微观 XH（HH）｜2.18｜点 2026-12-20 16:00｜确认 2026-12-20 20:00｜值得人工判断'
+    )
+    assert structure_line(row, '宏观', macro[0]) == (
+        '【结构提醒】AR 宏观 XH｜2.30｜点 2026-12-20 16:00｜确认 2026-12-20 20:00｜值得人工判断'
+    )
+    assert structure_line(row, '宏观', {**macro[0], 'type': 'L', 'label': 'LL'}) == (
+        '【结构提醒】AR 宏观 XL（LL）｜2.30｜点 2026-12-20 16:00｜确认 2026-12-20 20:00｜值得人工判断'
+    )
+    assert STRUCTURE_HEADER == '结构提醒（新确认 XH/XL，值得人工判断）'
+
+
 def test_macro_line_eligible():
     row = {'coin': 'SOL', 'macro': {
         'official_points': 3, 'trial_label': 'LL', 'trial_eligible': True,
@@ -98,7 +140,8 @@ def test_macro_block():
 def test_scan_cli(monkeypatch, capsys, mode):
     bars = cache_bars("btc")
 
-    def load(symbol, days, offline):
+    def load(symbol, days, offline, tf):
+        assert tf == "4h"
         assert not offline and days == 90
         if mode == "all_failed" or (mode == "fail" and symbol == "BTCUSDT"):
             raise ValueError("固定错误")
@@ -113,12 +156,14 @@ def test_scan_cli(monkeypatch, capsys, mode):
     live_scan.main()
     path = live_scan.OUT / "live_scan" / "latest.json"
     doc = json.loads(path.read_text())
-    assert list(doc) == ["generated_at_cst", "lookback", "days", "text", "rows", "hit_count"]
+    assert list(doc) == ["generated_at_cst", "lookback", "days", "text", "rows", "hit_count", "structure_hit_count"]
     assert [r["symbol"] for r in doc["rows"]] == list(live_scan.SYMBOLS)
     hits = {"zero": 0, "all_failed": 0, "fail": 3}.get(mode, 4)
+    structure_hits = {"zero": 0, "all_failed": 0, "fail": 3}.get(mode, 4)
     assert doc["hit_count"] == hits
+    assert doc["structure_hit_count"] == structure_hits
     output = capsys.readouterr()
-    expected = f"{doc['text']}\nHITS: {hits}\nSAVED_JSON: {path}\n"
+    expected = f"{doc['text']}\nHITS: {hits}\nSTRUCTURE_HITS: {structure_hits}\nSAVED_JSON: {path}\n"
     if mode == "no_push":
         send.assert_not_called()
     else:
@@ -141,3 +186,11 @@ def test_scan_cli(monkeypatch, capsys, mode):
         assert sell["context"] == "observation"
     else:
         assert "—— 本轮无新买点\n\n" + MACRO_HEADER in doc["text"]
+    if structure_hits:
+        assert "\n\n" + STRUCTURE_HEADER + "\n" in doc["text"]
+        assert "【结构提醒】ETH 微观 " in doc["text"]
+        assert "｜值得人工判断" in doc["text"]
+        assert doc["rows"][1]["new_micro_flags"]
+        assert doc["rows"][1]["new_macro_points"] == []
+    else:
+        assert STRUCTURE_HEADER not in doc["text"]

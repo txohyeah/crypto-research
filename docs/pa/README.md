@@ -18,7 +18,7 @@ export PYTHONPATH=src PYTHONDONTWRITEBYTECODE=1
 venv/bin/python -m crypto_research.pa.live_scan --days 90 --lookback 2
 ```
 
-`HITS` 是末根及前两根出现新建议的币种数，包含观察和未放行建议。查看 `SAVED_JSON` 指向的 `live_scan/latest.json`，核对生成时间、各币错误和成功币数。零命中时也要检查取数是否成功。显式 `--push` 会发送一次飞书消息，包括零命中情形，发送失败可能仍返回零退出码，应检查 `PUSH`。迁移未切换定时任务。
+`HITS` 是末根及前两根出现新建议的币种数，包含观察和未放行建议。`STRUCTURE_HITS` 是末根新确认微观旗子或宏观正式 C20-2 结构点（XH/XL）的币种数，文本中以「结构提醒（新确认 XH/XL，值得人工判断）」标出，试算与问号不触发；下游可按两类命中为对应币补 HTML 图。查看 `SAVED_JSON` 指向的 `live_scan/latest.json`，核对生成时间、各币错误和成功币数。零命中时也要检查取数是否成功。显式 `--push` 会发送一次飞书消息，包括零命中情形，发送失败可能仍返回零退出码，应检查 `PUSH`。迁移未切换定时任务。
 
 <a id="rebuild"></a>
 

@@ -866,7 +866,7 @@ function hasTemporal(){return !!(s&&(s.realtime.length||s.states.length||s.state
 function bounds(){const on=hasTemporal()&&$('temporal').checked;return {left:28,right:92,top:on&&s.realtime.length?38:26,bottom:36+(on&&(s.states_reviewed.length||observedRuns.length)?2*Math.max(14,bandHeight()+5)+22:0)};}
 function setView(a,n){start=a;count=n;clamp();hover=null;pinned=null;updateInfo(null);schedule();}
 function choose(i){seriesIndex=i;s={...DATA.series[i]};bs=s.bars;fs=s.flags;prepareChannels();density=[];for(let a=0;a<bs.length;a+=100)density.push({a,end:Math.min(bs.length,a+100),normal:0,exempt:0});for(const f of fs){const bin=density[Math.floor(f.index/100)];if(bin)bin[f.admission_rule?'exempt':'normal']++;}
- $('title').textContent=`${s.market} ${s.symbol} 4h · 旗子与腿`;
+ $('title').textContent=`${s.market} ${s.symbol} ${s.meta.interval || s.meta.tf || '4h'} · 旗子与腿`;
  const ex=fs.filter(f=>f.admission_rule==='浅调整豁免').length;
  $('summary').textContent=`${bs.length.toLocaleString()} 根已收盘K / ${fs.length} 旗 / ${ex} 豁免 (${fs.length?(100*ex/fs.length).toFixed(1):0}%) / ${bs.length?time(bs[0][0])+' — '+time(bs[bs.length-1][0]):'无行情'}`;
  document.title=`${s.symbol} · Zigzag结构审核 v3`;

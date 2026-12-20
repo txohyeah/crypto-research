@@ -30,6 +30,15 @@
       "open_time": 1699185600000,
       "close_time": 1793793599999,
       "sha256": "8243c216c0876e8a27eada85670fc9773c43b0278bad5f8b90bcbfb6129fefb0"
+    },
+    "btcusdt_1d": {
+      "source": "data/crypto.db crypto_ohlcv (binance spot BTCUSDT, is_closed=1). First 94 UTC days from six consecutive 4h bars per day, then 356 native 1d bars.",
+      "timeframe": "1d",
+      "native_1d_open_time": 1766966400000,
+      "rows": 450,
+      "open_time": 1758844800000,
+      "close_time": 1797724799999,
+      "sha256": "0fa2ee13f00aea55ff78d29fccb4448f6f81b18d2d7eac0f1d841adb3fbfda4a"
     }
   }
 }
